@@ -217,7 +217,8 @@ sysctl -w net.ipv4.ip_forward=1
 Pengujian dilakukan menggunakan `ip -br a && sysctl net.ipv4.ip_forward` pada node sampel (`Gendou`, `Yui`, `Rei`, `Mari`, dan `Shinji`):
 ![Verifikasi ip -br a dan IP Forwarding](Screenshot/2.2-ip-br-routers.jpg)
 - **Hasil Verifikasi:** Seluruh interface internal berstatus aktif (`UNKNOWN` pada container Docker GNS3 menandakan link `UP`), alamat IP dan prefix masing-masing sesuai dengan tabel VLSM Soal 1, serta `net.ipv4.ip_forward = 1` aktif.
-- **Catatan `eth0` `Gendou`:** Konfigurasi `iface eth0 inet dhcp` sudah terpasang dan `tcpdump` membuktikan `Gendou` mengirim *DHCP Discover* ke bridge `NAT1`, namun DHCP server `NAT1` pada host GNS3 kampus belum merespons (*pending* perbaikan dari sisi server).
+- **Verifikasi DHCP `eth0` pada `Gendou`:** Setelah layanan DHCP `NAT1` di server GNS3 kembali normal, antarmuka `eth0` pada `Gendou` langsung memperoleh alamat DHCP `192.168.122.36/24` beserta `default via 192.168.122.1 dev eth0` dan berhasil melakukan `ping 8.8.8.8` (`0% packet loss`).
+![Verifikasi DHCP eth0 dan Internet Gendou](Screenshot/2.6-gendou-dhcp.jpg)
 
 **B. Verifikasi Konektivitas Dua Ujung Link Antar-Router**
 Pengujian dilakukan secara dua arah (*upstream* ↔ *downstream*) pada link yang terhubung:
@@ -328,5 +329,51 @@ Agar jumlah rute pada `Gendou` sesedikit mungkin tanpa memasukkan IP di luar cab
 Pengujian dilakukan dari node **`Armisael`** (`192.218.4.83`) ke **`Lilith`** (`192.218.4.74`), **`Sachiel`** (`192.218.3.130`), dan **`Comm-Net`** (`192.218.2.2`):
 ![Ping dari Armisael ke Lilith, Sachiel, dan Comm-Net](Screenshot/3.3-ping-armisael.jpg)
 - **Parameter yang Diverifikasi:** Ketiga tujuan menghasilkan **0% packet loss** dengan penurunan TTL yang sesuai jumlah hop router (`ttl=60` untuk 4 hop ke `Lilith` via `Shigeru → Gendou → Fuyutsuki → Toji` dan ke `Sachiel` via `Shigeru → Gendou → Asuka → Kensuke`; serta `ttl=61` untuk 3 hop ke `Comm-Net` via `Shigeru → Gendou → Hikari`).
+
+---
+
+### Soal 4 - Satrio
+> **Haus kabar dari dunia luar:** Maya melapor bahwa semua sistem butuh update dari luar, padahal pintu keluarnya hanya Gendo. IP dari NAT1 juga bisa berganti kapan saja. Beri seluruh jaringan akses internet lewat Gendo. Konfigurasinya tidak boleh perlu diubah saat IP NAT1 berganti. Hanya traffic dari prefix internal yang keluar lewat NAT1 yang boleh diterjemahkan alamatnya, sedangkan traffic antar-LAN harus tetap membawa alamat asli pengirimnya. Node yang nanti memasang paket juga harus bisa me-resolve nama domain. Selesaikan sebelum node lain memasang paket. Buktikan ping `8.8.8.8` dan ping `deb.debian.org` dari Armisael dan Lilith berhasil, dan tunjukkan counter rule NAT.
+
+**Ringkasan Implementasi:**
+Menambahkan aturan Source NAT dinamis (`MASQUERADE`) pada router pusat `Gendou` di dalam `/root/gendo.sh` khusus untuk paket yang berasal dari prefix internal `192.218.0.0/16` dan keluar melalui antarmuka WAN `eth0` (`NAT1`), serta mengonfigurasi DNS resolver publik (`8.8.8.8` dan `1.1.1.1`) pada node uji agar mampu menerjemahkan nama domain eksternal seperti `deb.debian.org`.
+
+---
+
+#### 1. Konfigurasi Source NAT (`MASQUERADE`) pada `Gendou`
+
+Aturan NAT dirancang agar memenuhi dua syarat utama:
+1. **Adaptif terhadap perubahan IP `NAT1`:** Memakai target **`MASQUERADE`** alih-alih `SNAT --to-source`, karena `MASQUERADE` otomatis memakai alamat IP aktif pada interface `eth0` setiap kali IP DHCP berganti.
+2. **Hanya menerjemahkan traffic internet dari internal:** Memberi filter **`-s 192.218.0.0/16 -o eth0`**, sehingga paket keluar menuju internet lewat `NAT1` diterjemahkan alamat sumbernya, sedangkan lalu lintas antar-LAN (keluar lewat `eth1`–`eth8`) tidak tersentuh NAT dan tetap membawa IP asli pengirim.
+
+Penambahan konfigurasi pada `/root/gendo.sh`:
+```bash
+# Soal 4: Source NAT (MASQUERADE) hanya untuk prefix internal keluar lewat NAT1 (eth0)
+iptables -t nat -F POSTROUTING
+iptables -t nat -A POSTROUTING -s 192.218.0.0/16 -o eth0 -j MASQUERADE
+```
+
+---
+
+#### 2. Konfigurasi DNS Resolver pada Node Uji
+
+Supaya node internal bisa me-resolve domain publik meskipun IP `NAT1` berubah, `/etc/resolv.conf` pada `Armisael` dan `Lilith` diisi resolver publik:
+```bash
+printf "nameserver 8.8.8.8\nnameserver 1.1.1.1\n" > /etc/resolv.conf
+```
+
+---
+
+#### 3. Prosedur Pengujian dan Verifikasi
+
+**A. Verifikasi Ping IP Publik (`8.8.8.8`) dan Domain (`deb.debian.org`) dari `Armisael` dan `Lilith`**
+![Ping 8.8.8.8 dan deb.debian.org dari Armisael dan Lilith](Screenshot/4.2-ping-internet.jpg)
+- **Parameter yang Diverifikasi:** Kedua node (`Armisael` dan `Lilith`) berhasil melakukan `ping` ke `8.8.8.8` (`0% packet loss`, *latency* `~22 ms`) sekaligus me-resolve dan mem-ping `deb.debian.org` (`debian.map.fastlydns.net`) dengan `0% packet loss`.
+
+**B. Verifikasi Counter Rule NAT pada `Gendou`**
+Jalankan `iptables -t nat -L POSTROUTING -v -n` di `Gendou`:
+![Counter Rule NAT POSTROUTING di Gendou](Screenshot/4.1-nat-counter-gendou.png)
+- **Parameter yang Diverifikasi:** Rule `MASQUERADE` dengan kondisi `-s 192.218.0.0/16` dan `-o eth0` aktif serta mencatat pertambahan *counter* (`8 pkts, 604 bytes`), membuktikan seluruh paket keluar dari jaringan internal ke internet berhasil ditranslasikan oleh `Gendou`.
+
 
 
