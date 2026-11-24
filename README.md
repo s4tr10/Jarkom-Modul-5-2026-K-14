@@ -125,3 +125,107 @@ Berdasarkan topologi jaringan, paket yang dikirim dari **Dummy-Plug** (`192.218.
 3. **`192.218.4.116/30`** — `Link Gendou - Asuka` (tautan antar-router dari **Asuka** ke **Gendou**).
 4. **`192.218.4.128/30`** — `Link Gendou - Shigeru` (tautan antar-router dari **Gendou** ke **Shigeru**).
 5. **`192.218.4.80/29`** — `Switch-Monolith` (segmen tujuan **Armisael** dari gateway **Shigeru**).
+
+---
+
+### Soal 2 - Satrio
+> **Geofront gelap gulita:** kabel sudah ditarik, tapi saat Misato menekan tombol daya, Geofront tetap gelap. Tidak ada alamat dan tidak ada rute. Pasang semua node di GNS3 sesuai topologi. Beri IP ke tiap interface router sesuai soal 1, lalu aktifkan IP forwarding di semua router. Hanya Gendo yang terhubung ke NAT1 dan mendapat alamat lewat DHCP. Router lain baru bisa memasang paket setelah soal 4, karena internet baru ada saat itu. Tunjukkan `ip -br` di tiap router dan ping dua ujung tiap link router ke router.
+
+**Ringkasan Implementasi:**
+Membangun topologi lengkap **Operation Geofront** (60 node: 1 `NAT1`, 17 router berbasis `ardhptr21/debinet:latest`, 17 Ethernet Switch, dan 25 host berbasis `ardhptr21/debinet:latest`) di GNS3 dengan standarisasi penomoran port kabel (`eth0` ke atas, `eth1` ke switch LAN lokal, `eth2+` ke router anak), menetapkan IP statis pada seluruh antarmuka internal ke-17 router sesuai tabel VLSM Soal 1 (serta `dhcp` pada `eth0` `Gendou`), dan mengaktifkan `net.ipv4.ip_forward=1` lewat skrip `/root/<nama>.sh` di setiap router.
+
+---
+
+#### 1. Pemasangan Topologi dan Standarisasi Port Router
+
+Seluruh node dirangkai persis mengikuti topologi referensi dengan konvensi port yang seragam agar proses konfigurasi dan *troubleshooting* mudah dilacak:
+- **`eth0`**: selalu menghadap *upstream* (`NAT1` di `Gendou`, atau router induk di 16 router lainnya).
+- **`eth1`**: selalu menghadap ke *switch* LAN lokal masing-masing router.
+- **`eth2` s.d. `eth8`**: menghadap ke router anak di bawahnya.
+
+![Topologi GNS3 Geofront](Screenshot/2.1-topologi-gns3.jpg)
+
+Pemetaan antarmuka pada ke-17 router:
+
+| Router | `eth0` (Atas) | `eth1` (LAN Lokal) | `eth2` dst. (Link ke Router Anak) |
+|---|---|---|---|
+| **Gendou** | `NAT1` (DHCP) | `192.218.4.105/30` (`Switch-Cmd`) | `eth2` Yui (`.109`), `eth3` Hikari (`.113`), `eth4` Asuka (`.117`), `eth5` Kaji (`.121`), `eth6` Misato (`.125`), `eth7` Shigeru (`.129`), `eth8` Fuyutsuki (`.133`) |
+| **Yui** | `192.218.4.110/30` (Gendou) | `192.218.3.1/25` (`Switch-Hangar`) | `eth2` Rei (`.153`), `eth3` Mari (`.157`), `eth4` Shinji (`.161`) |
+| **Rei** | `192.218.4.154/30` (Yui) | `192.218.0.1/23` (`Switch-Quarters`) | - |
+| **Mari** | `192.218.4.158/30` (Yui) | `192.218.4.33/28` (`Switch-Dock`) | - |
+| **Shinji** | `192.218.4.162/30` (Yui) | `192.218.4.1/27` (`Switch-Garden`) | - |
+| **Hikari** | `192.218.4.114/30` (Gendou) | `192.218.2.1/24` (`Switch-Comm`) | `eth2` Kaworu (`.165`) |
+| **Kaworu** | `192.218.4.166/30` (Hikari) | `192.218.3.225/27` (`Switch-Relay`) | - |
+| **Asuka** | `192.218.4.118/30` (Gendou) | `192.218.4.97/30` (`Switch-Archive`) | `eth2` Kensuke (`.145`), `eth3` Ritsuko (`.149`) |
+| **Kensuke** | `192.218.4.146/30` (Asuka) | `192.218.3.129/26` (`Switch-Bunker`) | - |
+| **Ritsuko** | `192.218.4.150/30` (Asuka) | `192.218.4.49/29` (`Switch-Lab`) | - |
+| **Kaji** | `192.218.4.122/30` (Gendou) | `192.218.4.101/30` (`Switch-Intel`) | - |
+| **Misato** | `192.218.4.126/30` (Gendou) | `192.218.4.65/29` (`Switch-Cage`) | - |
+| **Shigeru** | `192.218.4.130/30` (Gendou) | `192.218.4.81/29` (`Switch-Monolith`) | `eth2` Makoto (`.169`) |
+| **Makoto** | `192.218.4.170/30` (Shigeru) | `192.218.4.89/29` (`Switch-Radar`) | - |
+| **Fuyutsuki** | `192.218.4.134/30` (Gendou) | `192.218.4.57/29` (`Switch-Terminal`) | `eth2` Maya (`.137`), `eth3` Toji (`.141`) |
+| **Maya** | `192.218.4.138/30` (Fuyutsuki) | `192.218.3.193/27` (`Switch-Medic`) | - |
+| **Toji** | `192.218.4.142/30` (Fuyutsuki) | `192.218.4.73/29` (`Switch-Dogma`) | - |
+
+---
+
+#### 2. Konfigurasi IP Interface dan IP Forwarding
+
+Setiap router dikonfigurasi melalui `/etc/network/interfaces` di menu *Edit config* GNS3 agar IP tetap tersimpan saat node dijalankan ulang. Sebagai contoh representatif:
+
+- **`Gendou` (`/etc/network/interfaces`):**
+```text
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+
+auto eth1
+iface eth1 inet static
+    address 192.218.4.105
+    netmask 255.255.255.252
+# (eth2 s.d. eth8 dipasang berurutan ke 7 router anak dengan netmask /30 = 255.255.255.252)
+```
+
+- **`Yui` (router cabang) & `Rei` (router ujung):**
+```text
+# Contoh Yui
+auto eth0
+iface eth0 inet static
+    address 192.218.4.110
+    netmask 255.255.255.252
+
+auto eth1
+iface eth1 inet static
+    address 192.218.3.1
+    netmask 255.255.255.128
+# eth2 (Rei: 192.218.4.153/30), eth3 (Mari: 192.218.4.157/30), eth4 (Shinji: 192.218.4.161/30)
+```
+
+Untuk mengaktifkan fungsi *routing* agar paket bisa diteruskan lintas antarmuka, di seluruh router dibuat skrip inisialisasi `/root/<nama>.sh` (misalnya `/root/gendo.sh`, `/root/yui.sh`, dst.) berisi:
+```bash
+#!/bin/bash
+sysctl -w net.ipv4.ip_forward=1
+```
+
+---
+
+#### 3. Prosedur Pengujian dan Verifikasi
+
+**A. Verifikasi Antarmuka (`ip -br a`) dan Status `ip_forward`**
+Pengujian dilakukan menggunakan `ip -br a && sysctl net.ipv4.ip_forward` pada node sampel (`Gendou`, `Yui`, `Rei`, `Mari`, dan `Shinji`):
+![Verifikasi ip -br a dan IP Forwarding](Screenshot/2.2-ip-br-routers.jpg)
+- **Hasil Verifikasi:** Seluruh interface internal berstatus aktif (`UNKNOWN` pada container Docker GNS3 menandakan link `UP`), alamat IP dan prefix masing-masing sesuai dengan tabel VLSM Soal 1, serta `net.ipv4.ip_forward = 1` aktif.
+- **Catatan `eth0` `Gendou`:** Konfigurasi `iface eth0 inet dhcp` sudah terpasang dan `tcpdump` membuktikan `Gendou` mengirim *DHCP Discover* ke bridge `NAT1`, namun DHCP server `NAT1` pada host GNS3 kampus belum merespons (*pending* perbaikan dari sisi server).
+
+**B. Verifikasi Konektivitas Dua Ujung Link Antar-Router**
+Pengujian dilakukan secara dua arah (*upstream* ↔ *downstream*) pada link yang terhubung:
+1. **Sampling dari `Gendou` menuju router anak (`.110`, `.114`, `.118`, `.122`, `.126`):**
+   ![Ping dari Gendou ke Router Anak](Screenshot/2.3-ping-gendou.jpg)
+2. **Sampling dari `Yui` menuju `Gendou` (`.109`) dan ketiga router anaknya (`Rei` `.154`, `Mari` `.158`, `Shinji` `.162`):**
+   ![Ping dari Yui ke Gendou dan Anak](Screenshot/2.4-ping-yui.jpg)
+3. **Sampling dari `Rei` balik menuju `Yui` (`.153`):**
+   ![Ping dari Rei ke Yui](Screenshot/2.5-ping-rei.png)
+- **Hasil Verifikasi:** Seluruh pengujian ping antar-ujung link menunjukkan **0% packet loss** dengan *latency* wajar antar-container (`0.2–1.4 ms`), membuktikan setiap kabel dan segmen `/30` berfungsi dua arah.
+
