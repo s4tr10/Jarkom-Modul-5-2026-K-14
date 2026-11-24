@@ -375,5 +375,68 @@ Jalankan `iptables -t nat -L POSTROUTING -v -n` di `Gendou`:
 ![Counter Rule NAT POSTROUTING di Gendou](Screenshot/4.1-nat-counter-gendou.png)
 - **Parameter yang Diverifikasi:** Rule `MASQUERADE` dengan kondisi `-s 192.218.0.0/16` dan `-o eth0` aktif serta mencatat pertambahan *counter* (`8 pkts, 604 bytes`), membuktikan seluruh paket keluar dari jaringan internal ke internet berhasil ditranslasikan oleh `Gendou`.
 
+---
+
+### Soal 5 - Satrio
+> **Pintu depan dikunci rapat:** Kaji memperingatkan Kaworu bahwa SEELE cukup mengetuk pintu depan. Gendo mengunci NAT1: **boleh keluar, tidak boleh dimasuki**. Di Gendo, ubah policy INPUT dan FORWARD menjadi DROP. Lalu izinkan empat hal: (a) balasan koneksi yang sudah ada, (b) traffic dari jaringan internal ke internet, (c) traffic antar-LAN, dan (d) traffic dari jaringan internal ke Gendo sendiri. **Loopback dan DHCP dari NAT1** juga harus tetap jalan. Koneksi baru dari sisi NAT1 tidak boleh masuk. Soal 2 sampai 4 harus tetap jalan, dan semuanya ditulis di `gendo.sh`. Tunjukkan `iptables -S` di Gendo, dan buktikan ping `8.8.8.8` dari Armisael masih berhasil.
+
+**Ringkasan Implementasi:**
+Mengamankan gerbang utama `Gendou` agar koneksi baru dari sisi luar (`NAT1` / `eth0`) tidak dapat masuk ke router maupun jaringan internal dengan mengubah *default policy* rantai `INPUT` dan `FORWARD` menjadi `DROP` (`OUTPUT ACCEPT`), sekaligus tetap mengizinkan lalu lintas yang diwajibkan: *loopback*, DHCP dari `NAT1`, balasan koneksi yang sudah terbentuk (`ESTABLISHED,RELATED`), akses jaringan internal ke `Gendou`, akses internal ke internet, serta komunikasi antar-LAN. Seluruh aturan Soal 2 hingga Soal 5 digabungkan secara idempoten ke dalam `/root/gendo.sh`.
+
+---
+
+#### 1. Perancangan Aturan Firewall pada `/root/gendo.sh`
+
+Agar penguncian `NAT1` berjalan tanpa memutus fungsi jaringan internal maupun *idempotency* saat skrip dijalankan ulang:
+- **Reset awal:** `iptables -F`, `iptables -X`, dan `iptables -t nat -F POSTROUTING` dijalankan sebelum memasang ulang aturan agar rule tidak menumpuk.
+- **Rantai `INPUT` (menuju `Gendou` sendiri):**
+  - `-i lo -j ACCEPT`: menjaga lalu lintas *loopback* (`127.0.0.1`).
+  - `-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`: mengizinkan balasan koneksi keluar yang dibuat `Gendou` sendiri.
+  - `-i eth0 -p udp --sport 67 --dport 68 -j ACCEPT`: menjaga proses pembaruan alamat DHCP dari `NAT1`.
+  - `! -i eth0 -s 192.218.0.0/16 -j ACCEPT`: mengizinkan akses dari subnet internal ke `Gendou`, sekaligus mencegah paket *spoofing* dari sisi `eth0`.
+- **Rantai `FORWARD` (melintasi `Gendou`):**
+  - `-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`: mengizinkan balasan koneksi baik dari internet maupun antar-LAN.
+  - `! -i eth0 -o eth0 -s 192.218.0.0/16 -j ACCEPT`: mengizinkan lalu lintas keluar dari jaringan internal menuju internet via `NAT1`.
+  - `! -i eth0 ! -o eth0 -s 192.218.0.0/16 -d 192.218.0.0/16 -j ACCEPT`: mengizinkan komunikasi antar-LAN tanpa melalui `eth0`.
+- **Default Policy (`DROP`):** `iptables -P INPUT DROP` dan `iptables -P FORWARD DROP` menolak seluruh koneksi baru yang datang dari arah `NAT1` (`eth0`).
+
+Potongan aturan firewall dan NAT di `/root/gendo.sh`:
+```bash
+# === Reset Rule Sebelum Pasang Ulang (Idempoten) ===
+iptables -F
+iptables -X
+iptables -t nat -F POSTROUTING
+
+# === Soal 4: Source NAT (Hanya Prefix Internal Keluar Lewat NAT1) ===
+iptables -t nat -A POSTROUTING -s 192.218.0.0/16 -o eth0 -j MASQUERADE
+
+# === Soal 5: Firewall Gendou (Kunci NAT1) ===
+iptables -A INPUT -i lo -j ACCEPT
+iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A INPUT -i eth0 -p udp --sport 67 --dport 68 -j ACCEPT
+iptables -A INPUT ! -i eth0 -s 192.218.0.0/16 -j ACCEPT
+
+iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -A FORWARD ! -i eth0 -o eth0 -s 192.218.0.0/16 -j ACCEPT
+iptables -A FORWARD ! -i eth0 ! -o eth0 -s 192.218.0.0/16 -d 192.218.0.0/16 -j ACCEPT
+
+iptables -P INPUT DROP
+iptables -P FORWARD DROP
+iptables -P OUTPUT ACCEPT
+```
+
+---
+
+#### 2. Prosedur Pengujian dan Verifikasi
+
+**A. Verifikasi Aturan Firewall (`iptables -S`), Loopback, dan DHCP pada `Gendou`**
+![Aturan iptables -S, Loopback, dan DHCP di Gendou](Screenshot/5.1-iptables-gendou.jpg)
+- **Parameter yang Diverifikasi:** Output `iptables -S` menampilkan `-P INPUT DROP`, `-P FORWARD DROP`, `-P OUTPUT ACCEPT`, beserta ketujuh rule izin. Pengujian `ping -c 2 127.0.0.1` berhasil (`0% packet loss`), dan permintaan DHCP lewat `udhcpc` pada `eth0` berhasil memperoleh kembali *lease* `192.168.122.36` dari `192.168.122.1`.
+
+**B. Verifikasi Akses Internet, Antar-LAN, dan Internal ke `Gendou` dari `Armisael`**
+![Uji Ping dari Armisael setelah Firewall Aktif](Screenshot/5.2-uji-soal5-armisael.jpg)
+- **Parameter yang Diverifikasi:** Setelah *firewall* aktif, `Armisael` tetap berhasil mem-ping `8.8.8.8` (`0% packet loss`, membuktikan jalur internal ke internet dan balasan koneksi berjalan), `192.218.4.74` / `Lilith` (`0% packet loss`, komunikasi antar-LAN tetap terbuka), dan `192.218.4.129` / `Gendou` (`0% packet loss`, akses internal ke `Gendou` tetap diizinkan).
+
+
 
 
