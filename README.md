@@ -623,6 +623,72 @@ bash /root/shigeru.sh
    ![Ping dari Lilith ke Armisael Kembali Berhasil](Screenshot/9.4-ping-lilith-armisael-fix.png)
    - Pengujian `ping -c 3 192.218.4.83` dari `Lilith` kembali sukses dengan **0% packet loss** (`ttl=60`, RTT `~1.3–2.0 ms`).
 
+---
+
+### Soal 10 - Satrio
+> **Para pilot terkunci di dalam:** paginya giliran para pilot mengeluh. Unit-01, Unit-02, dan Unit-00 di Cage tidak bisa ping `8.8.8.8`. Padahal Spy di Intel baik-baik saja, dan ping dari Cage ke Lilith normal. Jalankan `break_nat.sh` di **Misato dan di Gendo**. Filenya sama, dijalankan di masing-masing node. Jelaskan kenapa Cage terdampak tapi Intel tidak. Buktikan Unit-01 bisa ping `8.8.8.8`, dan sebutkan di router mana alamat sumber diterjemahkan.
+
+**Ringkasan Implementasi:**
+Menjalankan skrip sabotase `break_nat.sh` pada router `Misato` dan `Gendou` tanpa membaca isinya, mendiagnosis dua aturan NAT sabotase berlapis pada rantai `POSTROUTING` di kedua router, memulihkan tabel NAT `Misato` serta menjalankan ulang `/root/gendo.sh`, lalu membuktikan `Unit-01` kembali dapat mem-ping `8.8.8.8`.
+
+---
+
+#### 1. Gejala Sebelum Perbaikan dan Hasil Diagnosis pada `Misato` dan `Gendou`
+
+**A. Gejala Saat Terjadi Sabotase:**
+![Gejala pada Unit-01](Screenshot/10.1-gejala-unit01.jpg)
+![Gejala pada Spy](Screenshot/10.2-gejala-spy.png)
+- Dari `Unit-01` (`Switch-Cage`), `ping 8.8.8.8` mengalami *100% packet loss*, sedangkan `ping 192.218.4.74` (`Lilith`) tetap berhasil (`0% loss`, `ttl=60`).
+- Sementara itu dari `Spy` (`Switch-Intel`), `ping 8.8.8.8` tetap berjalan normal (`0% loss`, `ttl=110`).
+
+**B. Hasil Pemeriksaan Diagnostik pada `Misato` dan `Gendou`:**
+1. **Tabel NAT pada `Misato`:**
+   ![Diagnosis NAT pada Misato](Screenshot/10.3-diagnosis-misato.jpg)
+   Ditemukan rule sabotase di rantai `POSTROUTING`:
+   ```text
+   -A POSTROUTING -s 192.218.4.64/29 ! -d 192.218.0.0/16 -o eth0 -j SNAT --to-source 172.31.99.1
+   ```
+   Setiap paket keluar dari `Switch-Cage` menuju alamat di luar jaringan internal (`! -d 192.218.0.0/16`) lebih dulu diterjemahkan sumbernya oleh `Misato` menjadi IP asing `172.31.99.1` (terlihat *counter* `1 pkts, 84 bytes` naik). Ketika paket ber-IP sumber `172.31.99.1` sampai di `Gendou`, paket langsung di-`DROP` oleh firewall `FORWARD` `Gendou` karena tidak lagi berasal dari `192.218.0.0/16`. Sebaliknya, trafik ke `Lilith` (`192.218.4.74`) tidak memenuhi `! -d 192.218.0.0/16` sehingga tetap lolos normal.
+
+2. **Tabel NAT pada `Gendou`:**
+   ![Diagnosis NAT pada Gendou](Screenshot/10.4-diagnosis-gendou.jpg)
+   Ditemukan rule sabotase yang disisipkan tepat di atas rule `MASQUERADE`:
+   ```text
+   -A POSTROUTING -s 192.218.4.64/29 -o eth0 -j RETURN
+   -A POSTROUTING -s 192.218.0.0/16 -o eth0 -j MASQUERADE
+   ```
+   Rule `RETURN` membuat paket yang berasal dari subnet `Switch-Cage` (`192.218.4.64/29`) keluar dari rantai `POSTROUTING` **sebelum sempat menyentuh `MASQUERADE`**, sehingga paket tetap tidak mendapat translasi NAT meski rule di `Misato` sudah dihapus.
+
+**C. Analisis Pertanyaan Soal:**
+- **Kenapa `Switch-Cage` terdampak tetapi `Switch-Intel` (`Spy`) tidak?**
+  Kedua rule sabotase (`SNAT 172.31.99.1` di `Misato` dan `RETURN` di `Gendou`) secara spesifik hanya menargetkan subnet **`192.218.4.64/29` (`Switch-Cage`)**. Node **`Spy`** (`192.218.4.102`) berada di **`Switch-Intel` (`192.218.4.100/30`)** melalui router `Kaji`, sehingga tidak melewati `Misato` dan tidak cocok dengan rule `RETURN` di `Gendou`, lalu langsung ditranslasikan oleh `MASQUERADE` di `Gendou`.
+- **Di router mana alamat sumber diterjemahkan?**
+  Saat sabotase berlangsung, alamat sumber `Switch-Cage` diterjemahkan secara keliru lebih awal di **`Misato`** menjadi `172.31.99.1` (dan dilewati di `Gendou`). Pada kondisi normal setelah perbaikan, translasi alamat sumber untuk seluruh jaringan internal menuju internet **hanya dilakukan di router `Gendou`** melalui `MASQUERADE` pada antarmuka `eth0` (`NAT1`).
+
+---
+
+#### 2. Langkah Perbaikan pada `Misato` dan `Gendou`
+
+1. **Pada `Misato`:** bersihkan tabel NAT karena router internal tidak boleh melakukan translasi alamat:
+   ```bash
+   iptables -t nat -F POSTROUTING
+   ```
+2. **Pada `Gendou`:** jalankan ulang `/root/gendo.sh` agar rantai `POSTROUTING` di-*flush* dan hanya menyisakan rule `MASQUERADE` yang benar:
+   ```bash
+   bash /root/gendo.sh
+   ```
+
+---
+
+#### 3. Prosedur Pengujian dan Verifikasi Setelah Perbaikan
+
+1. **Verifikasi tabel NAT `Misato` bersih dan `/root/gendo.sh` berjalan ulang:**
+   ![Perbaikan NAT di Misato dan Gendou](Screenshot/10.5-perbaikan-misato-gendou.png)
+2. **Verifikasi akses internet dari `Unit-01` (`ping 8.8.8.8`):**
+   ![Ping 8.8.8.8 dari Unit-01 Kembali Berhasil](Screenshot/10.6-unit01-ping-fix.png)
+   - Pengujian `ping -c 3 8.8.8.8` dari `Unit-01` kembali berhasil dengan **0% packet loss** (`ttl=110`, RTT `~22 ms`).
+
+
 
 
 
