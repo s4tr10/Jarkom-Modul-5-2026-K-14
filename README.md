@@ -437,6 +437,48 @@ iptables -P OUTPUT ACCEPT
 ![Uji Ping dari Armisael setelah Firewall Aktif](Screenshot/5.2-uji-soal5-armisael.jpg)
 - **Parameter yang Diverifikasi:** Setelah *firewall* aktif, `Armisael` tetap berhasil mem-ping `8.8.8.8` (`0% packet loss`, membuktikan jalur internal ke internet dan balasan koneksi berjalan), `192.218.4.74` / `Lilith` (`0% packet loss`, komunikasi antar-LAN tetap terbuka), dan `192.218.4.129` / `Gendou` (`0% packet loss`, akses internal ke `Gendou` tetap diizinkan).
 
+---
+
+### Soal 6 - Satrio
+> **Alamat para pilot:** jaringan sudah hidup, tapi para pilot dan staf tidak tahu alamat mereka sendiri. Unit-01 bahkan tidak tahu siapa gateway-nya. Beri **IP statis dan gateway** ke semua node non-router, sesuai aturan alamat di glosarium. Simpan agar **bertahan setelah restart**. Tunjukkan `ip -br` dan ping ke gateway di Unit-01.
+
+**Ringkasan Implementasi:**
+Menetapkan konfigurasi IP statis, *subnet mask*, *default gateway*, serta DNS *resolver* permanen (`8.8.8.8` dan `1.1.1.1`) ke seluruh **25 host non-router** sesuai pemetaan VLSM dan aturan urutan pada glosarium (gateway = IP *usable* pertama, host = IP *usable* berikutnya dari kiri ke kanan). Konfigurasi disimpan di `/etc/network/interfaces` melalui menu *Edit config* GNS3 agar tidak hilang saat container di-*restart*.
+
+---
+
+#### 1. Konfigurasi Permanen `/etc/network/interfaces`
+
+Setiap host non-router diisi konfigurasi statis lengkap dengan baris `up printf ... > /etc/resolv.conf` agar resolusi domain juga otomatis aktif setelah boot. Contoh konfigurasi pada **`Unit-01`** (`Switch-Cage`, `192.218.4.64/29`):
+```text
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet static
+    address 192.218.4.66
+    netmask 255.255.255.248
+    gateway 192.218.4.65
+    up printf "nameserver 8.8.8.8\nnameserver 1.1.1.1\n" > /etc/resolv.conf
+```
+*(Seluruh 24 host lainnya mengikuti alamat dan prefix masing-masing sesuai daftar pemetaan di Soal 1.)*
+
+---
+
+#### 2. Prosedur Pengujian dan Verifikasi Setelah Restart (`Reload`)
+
+**A. Verifikasi `Unit-01` (`ip -br a`, `ip r`, Ping Gateway `Misato`, dan Ping Internet)**
+Setelah seluruh host non-router di-*reload*, dilakukan pengecekan langsung di **`Unit-01`**:
+![Verifikasi ip -br a, ip r, dan Ping Gateway di Unit-01](Screenshot/6.1-unit01-gateway.jpg)
+![Verifikasi Ping 8.8.8.8 dari Unit-01](Screenshot/6.2-unit01-internet.png)
+- **Parameter yang Diverifikasi:** Alamat `192.218.4.66/29` dan rute `default via 192.218.4.65 dev eth0` langsung aktif setelah *restart*, `ping -c 3 192.218.4.65` ke gateway `Misato` menghasilkan `0% packet loss`, serta `ping -c 3 8.8.8.8` juga berhasil `0% packet loss`.
+
+**B. Verifikasi Sampling Host Lain (`Magi-Casper` dan `Magi-Balthasar`)**
+![Verifikasi ip -br a dan ip r di Magi-Casper](Screenshot/6.3-magi-casper.png)
+![Verifikasi ip -br a dan ip r di Magi-Balthasar](Screenshot/6.4-magi-balthasar.png)
+- **Parameter yang Diverifikasi:** `Magi-Casper` (`192.218.4.58/29`) dan `Magi-Balthasar` (`192.218.4.59/29`) mempertahankan alamat statis dan *default gateway* ke `Fuyutsuki` (`192.218.4.57`) setelah *restart*.
+
+
 
 
 
