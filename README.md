@@ -229,3 +229,104 @@ Pengujian dilakukan secara dua arah (*upstream* ↔ *downstream*) pada link yang
    ![Ping dari Rei ke Yui](Screenshot/2.5-ping-rei.png)
 - **Hasil Verifikasi:** Seluruh pengujian ping antar-ujung link menunjukkan **0% packet loss** dengan *latency* wajar antar-container (`0.2–1.4 ms`), membuktikan setiap kabel dan segmen `/30` berfungsi dua arah.
 
+---
+
+### Soal 3 - Satrio
+> **Pulau-pulau yang terpisah:** lampu mulai menyala, tapi tiap segmen masih seperti pulau terpisah. Fuyutsuki mengingatkan: bangun jalur dari Gendo ke bawah, cabang demi cabang. Hubungkan semua subnet dengan routing statis dan jumlah rute sesedikit mungkin. Router selain Gendo cukup punya satu default route ke atas dan rute untuk subnet di bawahnya. Gendo memakai default route ke NAT1. Subnet satu cabang yang bisa digabung tepat menjadi satu CIDR harus diringkas. Untuk soal 3 sampai 5, beri IP dan gateway sementara pada node uji. IP permanen dibuat di soal 6. Buktikan Armisael bisa ping ke Lilith, Sachiel, dan Comm-Net.
+
+**Ringkasan Implementasi:**
+Menghubungkan seluruh segmen jaringan **Geofront** menggunakan *static routing* minimal dari `Gendou` ke bawah cabang demi cabang. Seluruh perintah rute dituliskan di skrip `/root/<nama>.sh` menggunakan `ip route replace` agar bersifat idempoten saat skrip dijalankan ulang. Ke-16 router di bawah `Gendou` hanya memiliki satu `default route` ke router induk dan rute ke subnet anak di bawahnya (11 router *leaf* hanya memerlukan satu `default route`), sedangkan pada `Gendou`, empat pasang subnet satu cabang yang memenuhi batas biner CIDR diringkas tepat dari **25 rute menjadi 21 rute**.
+
+---
+
+#### 1. Ringkasan CIDR (*Route Summarization*) pada `Gendou`
+
+Agar jumlah rute pada `Gendou` sesedikit mungkin tanpa memasukkan IP di luar cabang yang dituju, pasangan subnet bersebelahan pada cabang yang sama digabungkan menjadi satu blok CIDR:
+
+| Cabang Tujuan (Next-Hop) | Subnet Asal yang Digabung | Hasil Ringkasan CIDR |
+|---|---|---|
+| **Shigeru** (`192.218.4.130`) | `192.218.4.80/29` (`Switch-Monolith`) + `192.218.4.88/29` (`Switch-Radar`) | **`192.218.4.80/28`** |
+| **Fuyutsuki** (`192.218.4.134`) | `192.218.4.136/30` (`Link Maya`) + `192.218.4.140/30` (`Link Toji`) | **`192.218.4.136/29`** |
+| **Asuka** (`192.218.4.118`) | `192.218.4.144/30` (`Link Kensuke`) + `192.218.4.148/30` (`Link Ritsuko`) | **`192.218.4.144/29`** |
+| **Yui** (`192.218.4.110`) | `192.218.4.152/30` (`Link Rei`) + `192.218.4.156/30` (`Link Mari`) | **`192.218.4.152/29`** |
+
+---
+
+#### 2. Konfigurasi Skrip Routing (`/root/<nama>.sh`) dan IP Uji Sementara
+
+1. **Skrip Router Pusat `Gendou` (`/root/gendo.sh` — 21 rute statis):**
+   ```bash
+   #!/bin/bash
+   sysctl -w net.ipv4.ip_forward=1
+
+   # Cabang Yui (via 192.218.4.110) - 7 subnet diringkas menjadi 6 rute
+   ip route replace 192.218.0.0/23 via 192.218.4.110
+   ip route replace 192.218.3.0/25 via 192.218.4.110
+   ip route replace 192.218.4.0/27 via 192.218.4.110
+   ip route replace 192.218.4.32/28 via 192.218.4.110
+   ip route replace 192.218.4.152/29 via 192.218.4.110
+   ip route replace 192.218.4.160/30 via 192.218.4.110
+
+   # Cabang Hikari (via 192.218.4.114)
+   ip route replace 192.218.2.0/24 via 192.218.4.114
+   ip route replace 192.218.3.224/27 via 192.218.4.114
+   ip route replace 192.218.4.164/30 via 192.218.4.114
+
+   # Cabang Asuka (via 192.218.4.118) - 5 subnet diringkas menjadi 4 rute
+   ip route replace 192.218.3.128/26 via 192.218.4.118
+   ip route replace 192.218.4.48/29 via 192.218.4.118
+   ip route replace 192.218.4.96/30 via 192.218.4.118
+   ip route replace 192.218.4.144/29 via 192.218.4.118
+
+   # Cabang Kaji (via 192.218.4.122) & Misato (via 192.218.4.126)
+   ip route replace 192.218.4.100/30 via 192.218.4.122
+   ip route replace 192.218.4.64/29 via 192.218.4.126
+
+   # Cabang Shigeru (via 192.218.4.130) - 3 subnet diringkas menjadi 2 rute
+   ip route replace 192.218.4.80/28 via 192.218.4.130
+   ip route replace 192.218.4.168/30 via 192.218.4.130
+
+   # Cabang Fuyutsuki (via 192.218.4.134) - 5 subnet diringkas menjadi 4 rute
+   ip route replace 192.218.3.192/27 via 192.218.4.134
+   ip route replace 192.218.4.56/29 via 192.218.4.134
+   ip route replace 192.218.4.72/29 via 192.218.4.134
+   ip route replace 192.218.4.136/29 via 192.218.4.134
+   ```
+   *(Rute default pada `Gendou` menuju `NAT1` diterima otomatis lewat DHCP pada `eth0`.)*
+
+2. **Router Cabang Tengah (contoh `Yui` di `/root/yui.sh`) & Router *Leaf*:**
+   - **Router cabang tengah (`Yui`, `Hikari`, `Asuka`, `Shigeru`, `Fuyutsuki`):** berisi 1 `default route` ke `Gendou` ditambah rute LAN anak masing-masing:
+     ```bash
+     #!/bin/bash
+     sysctl -w net.ipv4.ip_forward=1
+     ip route replace default via 192.218.4.109
+     ip route replace 192.218.0.0/23 via 192.218.4.154
+     ip route replace 192.218.4.32/28 via 192.218.4.158
+     ip route replace 192.218.4.0/27 via 192.218.4.162
+     ```
+   - **11 Router *leaf* (`Rei`, `Mari`, `Shinji`, `Kaworu`, `Kensuke`, `Ritsuko`, `Kaji`, `Misato`, `Makoto`, `Maya`, `Toji`):** cukup memakai 1 `default route` ke IP router induknya masing-masing (`ip route replace default via <IP_induk>`).
+
+3. **Penetapan IP dan Gateway Sementara pada 4 Node Uji:**
+   - **`Armisael`:** `ip addr replace 192.218.4.83/29 dev eth0 && ip link set eth0 up && ip route replace default via 192.218.4.81`
+   - **`Lilith`:** `ip addr replace 192.218.4.74/29 dev eth0 && ip link set eth0 up && ip route replace default via 192.218.4.73`
+   - **`Sachiel`:** `ip addr replace 192.218.3.130/26 dev eth0 && ip link set eth0 up && ip route replace default via 192.218.3.129`
+   - **`Comm-Net`:** `ip addr replace 192.218.2.2/24 dev eth0 && ip link set eth0 up && ip route replace default via 192.218.2.1`
+
+---
+
+#### 3. Prosedur Pengujian dan Verifikasi
+
+**A. Verifikasi Tabel Routing Minimal (`ip r`) pada `Gendou` dan Router Cabang (`Yui`)**
+1. **Tabel routing `Gendou`:**
+   ![Tabel Routing Gendou](Screenshot/3.1-route-gendou.jpg)
+   Terlihat seluruh **21 rute statis** terpasang rapi bersama **4 blok CIDR ringkasan** (`192.218.4.80/28`, `192.218.4.136/29`, `192.218.4.144/29`, dan `192.218.4.152/29`).
+2. **Tabel routing sampling router cabang (`Yui`):**
+   ![Tabel Routing Yui](Screenshot/3.2-route-yui.jpg)
+   `Yui` hanya menyimpan satu `default route` ke atas (`192.218.4.109` / `Gendou`) dan tiga rute subnet anak di bawahnya (`Rei`, `Mari`, dan `Shinji`).
+
+**B. Verifikasi Konektivitas Lintas Cabang dari `Armisael`**
+Pengujian dilakukan dari node **`Armisael`** (`192.218.4.83`) ke **`Lilith`** (`192.218.4.74`), **`Sachiel`** (`192.218.3.130`), dan **`Comm-Net`** (`192.218.2.2`):
+![Ping dari Armisael ke Lilith, Sachiel, dan Comm-Net](Screenshot/3.3-ping-armisael.jpg)
+- **Parameter yang Diverifikasi:** Ketiga tujuan menghasilkan **0% packet loss** dengan penurunan TTL yang sesuai jumlah hop router (`ttl=60` untuk 4 hop ke `Lilith` via `Shigeru → Gendou → Fuyutsuki → Toji` dan ke `Sachiel` via `Shigeru → Gendou → Asuka → Kensuke`; serta `ttl=61` untuk 3 hop ke `Comm-Net` via `Shigeru → Gendou → Hikari`).
+
+
