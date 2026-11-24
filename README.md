@@ -565,6 +565,65 @@ pkill -f "nc.traditional -l -p 8080" 2>/dev/null
 ![Uji Port Tertutup 22 dari Lilith](Screenshot/8.3-lilith-test-port22.png)
 - **Parameter yang Diverifikasi:** Pengujian `time nc -v -w 3` ke port `22` pada `Pen-Pen` (`192.218.3.194`) dan `Tokyo3-Core` (`192.218.4.106`) langsung mengembalikan pesan `Connection refused` dengan `exit=1` dalam waktu hanya `0.008s` dan `0.005s` (jauh di bawah batas *timeout* 3 detik), membuktikan port yang tidak dilayani langsung menolak koneksi secara seketika melalui TCP `RST`.
 
+---
+
+### Soal 9 - Satrio
+> **Jalur belakang diutak-atik:** tengah malam masuk laporan bahwa ada yang mengutak-atik jalur belakang di sekitar Shigeru. Lilith tidak mendapat jawaban dari Armisael, padahal Armisael masih bisa ping gateway-nya sendiri. Jalankan `break_routing.sh` di Shigeru. Buktikan Lilith bisa ping Armisael kembali setelah perbaikan.
+
+**Ringkasan Implementasi:**
+Menjalankan skrip sabotase `break_routing.sh` pada router `Shigeru`, melakukan pemeriksaan menyeluruh terhadap status *forwarding*, tabel *routing*, serta *policy routing* (`ip rule`), mengidentifikasi **empat penyebab** kerusakan yang saling berlapis, memperbaiki seluruhnya secara bersih, lalu memverifikasi bahwa ping dari `Lilith` menuju `Armisael` kembali berjalan normal.
+
+---
+
+#### 1. Gejala Sebelum Perbaikan dan Hasil Diagnosis pada `Shigeru`
+
+**A. Gejala Saat Terjadi Sabotase:**
+![Gejala Sabotase Sebelum Perbaikan](Screenshot/9.1-gejala-sebelum-fix.jpg)
+- `Lilith` (`192.218.4.74`) mengalami *100% packet loss* saat mem-ping `Armisael` (`192.218.4.83`), namun `Armisael` masih dapat mem-ping gateway-nya (`192.218.4.81` / `Shigeru`) dengan *latency* normal.
+
+**B. Hasil Pemeriksaan Diagnostik pada `Shigeru`:**
+![Hasil Diagnostik di Shigeru](Screenshot/9.2-diagnosis-shigeru.jpg)
+
+Dari hasil inspeksi `sysctl`, `ip r`, dan `ip rule`, ditemukan **4 penyebab sabotase** pada `Shigeru`:
+1. **`net.ipv4.ip_forward = 0`:** Penerusan paket lintas antarmuka dinonaktifkan, sehingga `Shigeru` tidak bisa meneruskan paket antara sisi `Gendou` (`eth0`) dan sisi `Switch-Monolith` (`eth1`).
+2. **Policy Routing `90: from all iif eth1 lookup 100`:** Seluruh paket masuk dari LAN `eth1` (`Switch-Monolith`) dicegat di prioritas `90` sebelum mencapai tabel `main` (`32766`) dan diarahkan ke `table 100` yang berisi `unreachable default`.
+3. **Rute `blackhole 192.218.4.72/29` pada tabel `main`:** Subnet `Switch-Dogma` (`Lilith`) diblokir dengan rute *blackhole* `/29` (menang *longest prefix match* dibanding `default`), sehingga paket ke `Lilith` langsung dibuang diam-diam.
+4. **`default route` diarahkan ke `Makoto` (`default via 192.218.4.170 dev eth2`):** Rute keluar ke atas dialihkan ke router anak `Makoto`, memicu *routing loop* alih-alih meneruskan paket balik ke `Gendou` (`192.218.4.129 dev eth0`).
+
+**Penjelasan Mengapa Gejalanya Seperti Itu:**
+- Ping dari `Armisael` ke `192.218.4.81` ditujukan ke **IP lokal `Shigeru` sendiri** (*bukan forwarding*), sehingga paket tersebut langsung cocok dengan aturan tertinggi **`0: from all lookup local`** (prioritas `0`, lebih tinggi dari aturan sabotase prioritas `90`) dan tetap dibalas normal meski `ip_forward = 0`.
+- Sebaliknya, trafik `Lilith` ↔ `Armisael` harus melewati proses *forwarding* serta tabel rute balik `Shigeru`, yang langsung terblokir sekaligus oleh `ip_forward=0`, `ip rule 90`, `blackhole 192.218.4.72/29`, dan *default route* yang dibelokkan ke `Makoto`.
+
+---
+
+#### 2. Langkah Perbaikan pada `Shigeru`
+
+Perbaikan dilakukan dengan menghapus aturan sabotase lalu menjalankan ulang `/root/shigeru.sh` untuk memulihkan `ip_forward=1` dan `default route` ke `Gendou`:
+```bash
+# 1. Hapus policy routing sabotase (priority 90) dan kosongkan table 100
+ip rule del iif eth1 lookup 100 priority 90
+ip route flush table 100
+
+# 2. Hapus rute blackhole menuju Switch-Dogma
+ip route del blackhole 192.218.4.72/29
+
+# 3. Pulihkan ip_forward=1 dan default route ke Gendou (192.218.4.129)
+bash /root/shigeru.sh
+```
+
+---
+
+#### 3. Prosedur Pengujian dan Verifikasi Setelah Perbaikan
+
+1. **Verifikasi kondisi `Shigeru` (`sysctl`, `ip r`, dan `ip rule`):**
+   ![Status Shigeru Setelah Perbaikan](Screenshot/9.3-shigeru-sesudah-fix.png)
+   - `net.ipv4.ip_forward = 1`, `default via 192.218.4.129 dev eth0` kembali normal, rute `blackhole` dan `rule 90` sudah hilang.
+
+2. **Verifikasi konektivitas dari `Lilith` ke `Armisael` (`192.218.4.83`):**
+   ![Ping dari Lilith ke Armisael Kembali Berhasil](Screenshot/9.4-ping-lilith-armisael-fix.png)
+   - Pengujian `ping -c 3 192.218.4.83` dari `Lilith` kembali sukses dengan **0% packet loss** (`ttl=60`, RTT `~1.3–2.0 ms`).
+
+
 
 
 
