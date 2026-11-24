@@ -519,6 +519,53 @@ pkill -f "nc.traditional -l -p 5001" 2>/dev/null
    ![Listener dan Pesan Diterima di Magi-Balthasar dan Magi-Melchior](Screenshot/7.3-balthasar-melchior-received.png)
 - **Parameter yang Diverifikasi:** Perintah `ss -tlnp` memastikan `nc.traditional` tetap berstatus `LISTEN` di seluruh port target (`5000` pada Casper & Melchior, serta `5000` & `5001` pada Balthasar) setelah menerima koneksi, dan keempat pesan dari `Lilith` tampil lengkap di log masing-masing node.
 
+---
+
+### Soal 8 - Satrio
+> **Mengenali kondisi normal:** Pen-Pen dan Tokyo3-Core sudah ditandai sebagai calon sasaran pertama SEELE. Sebelum dilindungi, keduanya harus melayani dulu agar kamu tahu kondisi normalnya. Koneksi ke port 80 dijawab `Welcome to {hostname}`. Koneksi ke port 8080 di Tokyo3-Core dijawab `syifa imutz`. Tunjukkan `nc` dari Lilith ke ketiga port itu. Tunjukkan juga bahwa port yang tidak dilayani, misalnya 22, langsung gagal, bukan menggantung.
+
+**Ringkasan Implementasi:**
+Mengaktifkan layanan TCP normal pada `Pen-Pen` (port `80` membalas `Welcome to Pen-Pen`) dan `Tokyo3-Core` (port `80` membalas `Welcome to Tokyo3-Core` serta port `8080` membalas `syifa imutz`) menggunakan *persistent responder* `nc.traditional -l -p <port> -e <script>` yang ditulis di `/root/penpen.sh` dan `/root/tokyo3.sh`. Selain itu, dilakukan verifikasi akses port tertutup (`22`) dari `Lilith` untuk memastikan kernel merespons langsung dengan `Connection refused` (TCP `RST`) alih-alih menggantung hingga *timeout*.
+
+---
+
+#### 1. Skrip Layanan `/root/penpen.sh` dan `/root/tokyo3.sh`
+
+Untuk memastikan layanan menjawab otomatis pada setiap koneksi dan langsung kembali mendengarkan port setelah membalas, digunakan opsi `-e` pada `nc.traditional` dalam *loop* latar belakang. Contoh skrip lengkap pada `Tokyo3-Core` (`/root/tokyo3.sh`):
+```bash
+#!/bin/bash
+dpkg -s iptables netcat-traditional >/dev/null 2>&1 || {
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y iptables netcat-traditional
+}
+
+printf '#!/bin/sh\necho "Welcome to %s"\n' "$(hostname)" > /root/reply80.sh
+printf '#!/bin/sh\necho "syifa imutz"\n' > /root/reply8080.sh
+chmod +x /root/reply80.sh /root/reply8080.sh
+
+pkill -f "nc.traditional -l -p 80" 2>/dev/null
+pkill -f "nc.traditional -l -p 8080" 2>/dev/null
+( while true; do nc.traditional -l -p 80 -e /root/reply80.sh; done ) &
+( while true; do nc.traditional -l -p 8080 -e /root/reply8080.sh; done ) &
+```
+*(Skrip `/root/penpen.sh` pada `Pen-Pen` memakai pola yang sama untuk port TCP `80` dengan balasan `Welcome to Pen-Pen`.)*
+
+---
+
+#### 2. Prosedur Pengujian dan Verifikasi
+
+**A. Verifikasi Listener Aktif (`ss -tlnp`) pada `Tokyo3-Core` dan `Pen-Pen`**
+![Listener Aktif di Tokyo3-Core dan Pen-Pen](Screenshot/8.1-listeners-penpen-tokyo3.png)
+- **Parameter yang Diverifikasi:** Port `80` dan `8080` pada `Tokyo3-Core` serta port `80` pada `Pen-Pen` berstatus `LISTEN` menggunakan `nc.traditional`.
+
+**B. Verifikasi Balasan Layanan Normal dari `Lilith`**
+![Uji Layanan Normal dari Lilith ke Pen-Pen dan Tokyo3-Core](Screenshot/8.2-lilith-test-services.png)
+- **Parameter yang Diverifikasi:** Koneksi `nc` dari `Lilith` ke `192.218.3.194:80` menghasilkan `Welcome to Pen-Pen`, ke `192.218.4.106:80` menghasilkan `Welcome to Tokyo3-Core`, dan ke `192.218.4.106:8080` menghasilkan `syifa imutz`.
+
+**C. Verifikasi Port Tidak Dilayani (`22`) Langsung Gagal**
+![Uji Port Tertutup 22 dari Lilith](Screenshot/8.3-lilith-test-port22.png)
+- **Parameter yang Diverifikasi:** Pengujian `time nc -v -w 3` ke port `22` pada `Pen-Pen` (`192.218.3.194`) dan `Tokyo3-Core` (`192.218.4.106`) langsung mengembalikan pesan `Connection refused` dengan `exit=1` dalam waktu hanya `0.008s` dan `0.005s` (jauh di bawah batas *timeout* 3 detik), membuktikan port yang tidak dilayani langsung menolak koneksi secara seketika melalui TCP `RST`.
+
+
 
 
 
