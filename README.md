@@ -478,6 +478,48 @@ Setelah seluruh host non-router di-*reload*, dilakukan pengecekan langsung di **
 ![Verifikasi ip -br a dan ip r di Magi-Balthasar](Screenshot/6.4-magi-balthasar.png)
 - **Parameter yang Diverifikasi:** `Magi-Casper` (`192.218.4.58/29`) dan `Magi-Balthasar` (`192.218.4.59/29`) mempertahankan alamat statis dan *default gateway* ke `Fuyutsuki` (`192.218.4.57`) setelah *restart*.
 
+---
+
+### Soal 7 - Satrio
+> **Membangunkan MAGI:** Casper, Balthasar, dan Melchior di Switch-Terminal menunggu diaktifkan. Ritsuko ingin ketiganya melayani dulu, urusan keamanan dibahas nanti. Pasang `iptables` dan `netcat-traditional` lewat `/root/<nama>.sh`, lalu nyalakan listener sesuai port di glosarium. Dari Lilith, kirim pesan ke ketiganya dan ke port 5001 Balthasar. Tampilkan pesan yang diterima di tiap node.
+
+**Ringkasan Implementasi:**
+Memasang paket `iptables` dan `netcat-traditional` pada ketiga perangkat MAGI (`Magi-Casper`, `Magi-Balthasar`, dan `Magi-Melchior`) lewat skrip `/root/<nama>.sh`, lalu menyalakan *persistent listener* TCP menggunakan `nc.traditional` sesuai port pada glosarium (`Casper:5000`, `Balthasar:5000 & 5001`, `Melchior:5000`). Listener dijalankan dalam *loop* di latar belakang agar langsung kembali membuka port setelah pesan selesai diterima dan dicatat ke file log `/var/log/`.
+
+---
+
+#### 1. Skrip Instalasi dan Listener (`/root/<nama>.sh`)
+
+Skrip di tiap node MAGI memastikan `iptables` dan `netcat-traditional` terpasang sebelum membuka port layanan. Contoh skrip lengkap pada `Magi-Balthasar` (`/root/balthasar.sh`, dua port):
+```bash
+#!/bin/bash
+dpkg -s iptables netcat-traditional >/dev/null 2>&1 || {
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y iptables netcat-traditional
+}
+
+pkill -f "nc.traditional -l -p 5000" 2>/dev/null
+pkill -f "nc.traditional -l -p 5001" 2>/dev/null
+( while true; do nc.traditional -l -p 5000 >> /var/log/balthasar-5000.log 2>&1; done ) &
+( while true; do nc.traditional -l -p 5001 >> /var/log/balthasar-5001.log 2>&1; done ) &
+```
+*(Skrip `/root/casper.sh` pada `Magi-Casper` dan `/root/melchior.sh` pada `Magi-Melchior` memakai pola yang sama untuk port TCP `5000`.)*
+
+---
+
+#### 2. Prosedur Pengujian dan Verifikasi
+
+**A. Pengiriman Pesan dari `Lilith` ke Ketiga Node MAGI**
+![Pengiriman Pesan dari Lilith ke MAGI](Screenshot/7.1-lilith-send-magi.png)
+- Pesan dikirim ke empat tujuan: `192.218.4.58:5000` (`Magi-Casper`), `192.218.4.59:5000` dan `5001` (`Magi-Balthasar`), serta `192.218.4.60:5000` (`Magi-Melchior`).
+
+**B. Verifikasi Listener (`ss -tlnp`) dan Pesan yang Diterima di Tiap Node MAGI**
+1. **Pada `Magi-Casper` (port `5000`):**
+   ![Listener dan Pesan Diterima di Magi-Casper](Screenshot/7.2-casper-received.png)
+2. **Pada `Magi-Balthasar` (port `5000` & `5001`) dan `Magi-Melchior` (port `5000`):**
+   ![Listener dan Pesan Diterima di Magi-Balthasar dan Magi-Melchior](Screenshot/7.3-balthasar-melchior-received.png)
+- **Parameter yang Diverifikasi:** Perintah `ss -tlnp` memastikan `nc.traditional` tetap berstatus `LISTEN` di seluruh port target (`5000` pada Casper & Melchior, serta `5000` & `5001` pada Balthasar) setelah menerima koneksi, dan keempat pesan dari `Lilith` tampil lengkap di log masing-masing node.
+
+
 
 
 
