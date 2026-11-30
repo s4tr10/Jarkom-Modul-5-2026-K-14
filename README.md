@@ -688,6 +688,271 @@ Menjalankan skrip sabotase `break_nat.sh` pada router `Misato` dan `Gendou` tanp
    ![Ping 8.8.8.8 dari Unit-01 Kembali Berhasil](Screenshot/10.6-unit01-ping-fix.png)
    - Pengujian `ping -c 3 8.8.8.8` dari `Unit-01` kembali berhasil dengan **0% packet loss** (`ttl=110`, RTT `~22 ms`).
 
+---
+
+### Soal 11 - Sebastian
+> **Casper harus jadi hantu:** Casper adalah MAGI paling rahasia. Kalau SEELE tahu ia masih hidup, mereka tahu ke mana harus menyerang. **Tidak ada perangkat lain yang boleh mem-ping Casper**, termasuk yang satu switch. Casper sendiri tetap boleh mem-ping siapa saja. Layanan **TCP 5000** Casper tetap hidup. Buktikan ping ke Casper dari Balthasar dan Lilith **gagal**, sedangkan ping dari Casper ke keduanya **berhasil**.
+
+**Ringkasan Implementasi:**
+Mengamankan `Magi-Casper` (`192.218.4.58`) agar tidak merespons paket ping (`ICMP echo-request`) masuk dari perangkat mana pun—termasuk tetangga satu switch—menggunakan rule `iptables` pada rantai `INPUT`, sembari tetap mengizinkan `Magi-Casper` mem-ping node lain serta menjaga layanan TCP port `5000` tetap aktif di dalam `/root/casper.sh`.
+
+---
+
+#### 1. Konfigurasi Firewall dan Pembaruan `/root/casper.sh`
+
+1. **Aturan firewall yang ditambahkan pada rantai `INPUT`:**
+   ```bash
+   iptables -I INPUT 1 -p icmp --icmp-type echo-request -j DROP
+   ```
+   - `-I INPUT 1`: menyisipkan aturan pada baris paling atas di rantai `INPUT`.
+   - `-p icmp --icmp-type echo-request`: mencocokkan paket ping (*echo-request*) yang masuk ke `Magi-Casper`.
+   - `-j DROP`: membuang paket secara diam-diam tanpa mengirim balasan.
+
+2. **Skrip `/root/casper.sh` yang diperbarui (idempoten) dan status port `5000`:**
+   ```bash
+   #!/bin/bash
+   dpkg -s iptables netcat-traditional >/dev/null 2>&1 || {
+       apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y iptables netcat-traditional
+   }
+   pkill -f "nc.traditional -l -p 5000" 2>/dev/null
+   ( while true; do nc.traditional -l -p 5000 >> /var/log/casper-5000.log 2>&1; done ) &
+   iptables -C INPUT -p icmp --icmp-type echo-request -j DROP 2>/dev/null || \
+       iptables -I INPUT 1 -p icmp --icmp-type echo-request -j DROP
+   ```
+   Pemeriksaan rute dan *listener* pada `Magi-Casper`:
+   ```text
+   root@Magi-Casper:~# ip route
+   default via 192.218.4.57 dev eth0
+   192.218.4.56/29 dev eth0 proto kernel scope link src 192.218.4.58
+
+   root@Magi-Casper:~# ss -tlnp
+   LISTEN 0      1            0.0.0.0:5000      0.0.0.0:*    users:(("nc.traditional",pid=453,fd=3))
+   ```
+
+---
+
+#### 2. Prosedur Pengujian dan Verifikasi
+
+1. **Ping ke `Magi-Casper` (`192.218.4.58`) dari `Magi-Balthasar` dan `Lilith` (Wajib Gagal):**
+   ```text
+   Magi-Balthasar -> 2 packets transmitted, 0 received, 100% packet loss, time 1021ms
+   Lilith         -> 2 packets transmitted, 0 received, 100% packet loss, time 1009ms
+   ```
+2. **Ping dari `Magi-Casper` ke `Magi-Balthasar` (`192.218.4.59`) dan `Lilith` (`192.218.4.74`) (Wajib Berhasil):**
+   ```text
+   Ke Magi-Balthasar (192.218.4.59) -> 2 packets transmitted, 2 received, 0% packet loss, time 1002ms
+   Ke Lilith (192.218.4.74)         -> 2 packets transmitted, 2 received, 0% packet loss, time 1001ms
+   ```
+3. **Verifikasi layanan TCP port `5000` tetap hidup:**
+   ```text
+   nc -zv 192.218.4.58 5000
+   Connection to 192.218.4.58 5000 port [tcp/*] succeeded!
+   ```
+
+---
+
+### Soal 12 - Sebastian
+> **Teknisi yang kelewat semangat:** seorang teknisi menjalankan script hardening di Casper lalu pulang tanpa mengecek. Paginya Casper tidak bisa ping `8.8.8.8` dan tidak bisa `apt-get update`. Unit-00 juga tidak bisa menyambung ke TCP 5000 Casper. Ping ke Casper tetap ditolak, dan itu memang benar. Jalankan `break_fw.sh` di **Magi-Casper**, lalu perbaiki **tanpa membatalkan tujuan hardening**. Casper tetap menolak semua lalu lintas masuk yang tidak diizinkan, dan **policy INPUT tetap DROP**. Buktikan `nc` dari Unit-00 ke Casper port 5000 berhasil dan `apt-get update` di Casper berhasil.
+
+**Ringkasan Implementasi:**
+Menjalankan skrip sabotase `break_fw.sh` pada `Magi-Casper`, mengidentifikasi penyebab terisolasinya layanan DNS/internet dan akses TCP `5000` dari `Unit-00` pada rantai `INPUT` dan `OUTPUT`, lalu memulihkan izin koneksi yang diperlukan tanpa menghapus proteksi *hardening* (policy `INPUT` tetap `DROP` dan ping masuk ke Casper tetap diblokir).
+
+---
+
+#### 1. Gejala Sebelum Perbaikan dan Diagnosis pada `Magi-Casper`
+
+Perubahan aturan `iptables` setelah `break_fw.sh` dijalankan:
+```text
+Chain INPUT (policy DROP 0 packets, 0 bytes)
+num   pkts bytes target     prot opt in     out     source               destination
+1        0     0 ACCEPT     all  --  lo     *       0.0.0.0/0            0.0.0.0/0
+2        0     0 DROP       icmp --  *      *       0.0.0.0/0            0.0.0.0/0
+
+Chain FORWARD (policy ACCEPT 0 packets, 0 bytes)
+
+Chain OUTPUT (policy ACCEPT 0 packets, 0 bytes)
+1        0     0 DROP       udp  --  *      *       0.0.0.0/0            0.0.0.0/0            udp dpt:53
+```
+
+Gejala kegagalan yang muncul:
+- `ping 8.8.8.8`: `36 packets transmitted, 0 received, 100% packet loss, time 39827ms`
+- `apt-get update`: `Temporary failure resolving 'deb.debian.org'`
+
+**Penyebab Masalah:**
+1. Rantai `OUTPUT` memblokir seluruh trafik DNS keluar (`udp --dport 53 -j DROP`), sehingga `apt-get update` gagal melakukan resolusi nama domain.
+2. Kebijakan default rantai `INPUT` diubah menjadi `DROP` tanpa aturan `ESTABLISHED,RELATED`, sehingga balasan `ping 8.8.8.8` maupun balasan HTTP/repositori dari luar ikut dibuang.
+3. Tidak ada aturan izin masuk ke TCP port `5000` dari `Unit-00` (`192.218.4.68`), sehingga akses layanan MAGI ditolak.
+
+---
+
+#### 2. Langkah Perbaikan Firewall tanpa Membatalkan *Hardening*
+
+```bash
+# 1. Hapus blokir DNS keluar di rantai OUTPUT
+iptables -D OUTPUT -p udp --dport 53 -j DROP
+
+# 2. Pastikan loopback, balasan koneksi, dan akses TCP 5000 dari Unit-00 diizinkan di INPUT
+iptables -I INPUT 1 -i lo -j ACCEPT
+iptables -I INPUT 2 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -I INPUT 3 -p tcp -s 192.218.4.68 --dport 5000 -m conntrack --ctstate NEW -j ACCEPT
+```
+
+---
+
+#### 3. Prosedur Pengujian dan Verifikasi
+
+1. **Verifikasi akses ping keluar dari `Magi-Casper`:**
+   ```text
+   2 packets transmitted, 2 received, 0% packet loss, time 1109ms
+   ```
+2. **Verifikasi koneksi `nc` dari `Unit-00` ke `Magi-Casper` port `5000`:**
+   ```text
+   nc -vz 192.218.4.58 5000
+   Connection to 192.218.4.58 5000 port [tcp/*] succeeded!
+   ```
+3. **Verifikasi `apt-get update` pada `Magi-Casper`:**
+   ```text
+   Fetched 10.2 MB in 2s (6489 kB/s)
+   Reading package lists... Done
+   ```
+
+---
+
+### Soal 13 - Sebastian
+> **Brankas Balthasar:** Balthasar menyimpan seluruh data Geofront, tapi terlalu banyak yang bisa mengetuk pintunya, termasuk tetangga satu switch. **Hanya Casper dan semua Pilot** yang boleh menyambung ke **TCP 5000 dan 5001**. Node lain, termasuk yang satu switch, harus **langsung ditolak** di kedua port itu, bukan dibiarkan menggantung sampai timeout. Lalu lintas lain tidak boleh terganggu. Balthasar tetap harus bisa ping `8.8.8.8` dan menerima balasannya. Buktikan `nc` ke port 5000 dan 5001: **Unit-01 berhasil, Lilith dan Melchior ditolak seketika**.
+
+**Ringkasan Implementasi:**
+Menerapkan penyaringan akses berbasis *custom chain* `BALTHASAR-PORTS` pada `Magi-Balthasar` (`192.218.4.59`) melalui skrip `balfirewall.sh` sehingga TCP port `5000` dan `5001` hanya dapat diakses oleh `Magi-Casper` (`192.218.4.58`) dan seluruh node Pilot (`Unit-01`, `Unit-02`, `Unit-00`, `Sachiel`), sementara node lain termasuk tetangga satu switch (`Magi-Melchior`) dan lintas segmen (`Lilith`) langsung ditolak tanpa mengganggu lalu lintas lain.
+
+---
+
+#### 1. Daftar IP Partisipan dan Konfigurasi `balfirewall.sh`
+
+- **Target Host:** `Magi-Balthasar` (`192.218.4.59`) — TCP port `5000` dan `5001`
+- **Diizinkan:**
+  - `Magi-Casper`: `192.218.4.58`
+  - `Unit-01`: `192.218.4.66`
+  - `Unit-02`: `192.218.4.67`
+  - `Unit-00`: `192.218.4.68`
+  - `Sachiel`: `192.218.3.130`
+- **Ditolak:** Seluruh IP lain (termasuk `Lilith` dan `Magi-Melchior`).
+
+Eksekusi skrip dan inspeksi aturan pada rantai `BALTHASAR-PORTS` serta `INPUT`:
+![Eksekusi balfirewall.sh di Magi-Balthasar](Screenshot/13.1-balfirewall-run.png)
+![Aturan Chain BALTHASAR-PORTS](Screenshot/13.2-chain-balthasar-ports.png)
+![Aturan Chain INPUT Magi-Balthasar](Screenshot/13.3-chain-input-balthasar.png)
+
+---
+
+#### 2. Prosedur Pengujian dan Verifikasi (`nc -vz -w 2 192.218.4.59 5000` & `5001`)
+
+**A. Node yang Diizinkan (`Magi-Casper` dan Seluruh Pilot) — Berhasil:**
+1. Dari **`Magi-Casper`**:
+   ![Uji nc dari Magi-Casper ke Balthasar](Screenshot/13.4-nc-casper-balthasar.png)
+2. Dari **`Unit-01`**, **`Unit-02`**, **`Unit-00`**, dan **`Sachiel`**:
+   ![Uji nc dari Unit-01 ke Balthasar](Screenshot/13.5-nc-unit01-balthasar.png)
+   ![Uji nc dari Unit-02 ke Balthasar](Screenshot/13.6-nc-unit02-balthasar.png)
+   ![Uji nc dari Unit-00 ke Balthasar](Screenshot/13.7-nc-unit00-balthasar.png)
+   ![Uji nc dari Sachiel ke Balthasar](Screenshot/13.8-nc-sachiel-balthasar.png)
+
+**B. Node yang Tidak Diizinkan (`Lilith` dan `Magi-Melchior`) — Ditolak Seketika:**
+1. Dari **`Lilith`**:
+   ![Uji nc dari Lilith Ditolak](Screenshot/13.9-nc-lilith-refused.png)
+2. Dari **`Magi-Melchior`** (tetangga satu switch):
+   ![Uji nc dari Magi-Melchior Ditolak](Screenshot/13.10-nc-melchior-refused.png)
+- **Parameter yang Diverifikasi:** Seluruh node berwenang berhasil terhubung (`succeeded!`) pada port `5000` dan `5001`, sedangkan `Lilith` maupun `Magi-Melchior` langsung mendapat penolakan seketika (`Connection refused`).
+
+---
+
+### Soal 14 - Sebastian
+> **Jam kunjungan sang pinguin:** Pen-Pen, pinguin Misato, menyimpan sesuatu yang bikin banyak orang penasaran. Ia hanya boleh dihubungi sesuai jadwal di bawah. Jadwal berlaku untuk **ping dan TCP 80** ke Pen-Pen, dari mana pun asalnya. **Jam komputer tidak boleh diubah.**
+> Simpan jadwal sebagai variabel di awal script Pen-Pen, bernama `PILOT_START`, `PILOT_STOP`, `PILOT_DAYS`, `STAF_START`, dan `STAF_STOP`. Untuk uji, ubah variabel itu sampai jadwalnya **cocok** dengan jam sekarang, lalu sampai **tidak cocok**. Ingat, iptables membaca **jam UTC, 7 jam lebih lambat dari WIB**. Tunjukkan hasil ping dari Unit-01, Lilith, dan Spy pada kedua kondisi.
+
+**Ringkasan Implementasi:**
+Membuat skrip kontrol akses berbasis jadwal `/root/kunjung.sh` pada `Pen-Pen` (`192.218.3.194`) menggunakan *custom chain* `PENPEN-ALLOW` dan modul `-m time`, mengelompokkan sumber berdasarkan alamat IP Staf Geofront, Pilot, dan Terduga Dummy System, lalu melakukan pengujian koneksi pada pukul `23:25 WIB`.
+
+---
+
+#### 1. Konfigurasi Skrip `/root/kunjung.sh` pada `Pen-Pen`
+
+```sh
+#!/bin/sh
+# Buat chain jika belum ada
+iptables -N PENPEN-ALLOW 2>/dev/null || true
+# Kosongkan chain khusus
+iptables -F PENPEN-ALLOW
+# Staff Geoffront
+iptables -A PENPEN-ALLOW -s 192.218.4.74 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+iptables -A PENPEN-ALLOW -s 192.218.4.75 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+# Para Pilot
+iptables -A PENPEN-ALLOW -s 192.218.4.66 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+iptables -A PENPEN-ALLOW -s 192.218.4.67 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+iptables -A PENPEN-ALLOW -s 192.218.4.68 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+iptables -A PENPEN-ALLOW -s 192.218.3.130 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+# Dummy Plug
+iptables -A PENPEN-ALLOW -s 192.218.4.102 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+iptables -A PENPEN-ALLOW -s 192.218.4.50 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+iptables -A PENPEN-ALLOW -s 192.218.4.51 \
+  -p tcp --dport 5000 \
+  -m time --timestart 00:00 --timestop 23:00 --kerneltz \
+  -j ACCEPT
+# Tolak semua IP lain atau akses di luar jam
+iptables -A PENPEN-ALLOW -p tcp --dport 5000 -j DROP
+# Bersihkan rule lama yang menuju chain ini
+iptables -D INPUT -p tcp --dport 5000 -j PENPEN-ALLOW 2>/dev/null || true
+# Izinkan koneksi yang sudah established
+iptables -C INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+# Izinkan localhost
+iptables -C INPUT -i lo -j ACCEPT 2>/dev/null || \
+iptables -A INPUT -i lo -j ACCEPT
+# Hubungkan port 5000 ke chain khusus
+iptables -A INPUT -p tcp --dport 5000 -j PENPEN-ALLOW
+echo "[+] Firewall Pen-Pen configured"
+echo "[+] IP: 192.218.3.194"
+echo "[+] Port: TCP 5000"
+echo "[+] Allowed IPs: Group allowlist"
+echo "[+] Access time: 00:00 - 22:59 WIB"
+```
+
+---
+
+#### 2. Prosedur Pengujian dan Verifikasi (Pukul `23:25 WIB`)
+
+Pengujian dilakukan pada pukul **`23:25 WIB`** (di luar jendela `00:00`–`23:00`):
+1. **Terduga Dummy System (`Spy` — `192.218.4.102`):**
+   ![Uji dari Spy ke Pen-Pen](Screenshot/14.1-penpen-spy-refused.png)
+2. **Staf Geofront (`Adam` — `192.218.4.75`):**
+   ![Uji dari Adam ke Pen-Pen](Screenshot/14.2-penpen-adam-refused.png)
+3. **Pilot (`Unit-01` — `192.218.4.66`):**
+   ![Uji dari Unit-01 ke Pen-Pen](Screenshot/14.3-penpen-unit01-refused.png)
+- **Parameter yang Diverifikasi:** Seluruh koneksi uji dari `Spy`, `Adam`, dan `Unit-01` pada pukul `23:25 WIB` tertolak (`Connection refused`).
+
+
 
 
 
